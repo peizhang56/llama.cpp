@@ -1929,6 +1929,68 @@ static void ggml_cuda_mul_mat_batched_cublas_impl(ggml_backend_cuda_context & ct
                 cu_compute_type,
                 CUBLAS_GEMM_DEFAULT_TENSOR_OP));
     } else {
+        const int64_t ne23 = ne12*ne13;
+        size_t src1_stride_size = sizeof(cuda_t);
+
+        size_t nnb12 = (src1->type == src0_type) ? nb12 : s12*src1_stride_size;
+        size_t nnb13 = (src1->type == src0_type) ? nb13 : s13*src1_stride_size;
+
+        // printf("ne12=%ld, ne13=%ld, ne23=%ld, nb02=%ld, nb03=%ld, nnb12=%ld, nnb13=%ld, nbd2=%ld, nbd3=%ld, r2: %ld, r3: %ld, ne0=%ld\n",
+        //         ne12, ne13, ne23, nb02, nb03, nnb12, nnb13, nbd2, nbd3, r2, r3, ne0);
+
+        //const int i13 = 0; // always to be 0 for our case
+        const int total_sb = ne12 / r2; // total_sb = 8, stride batch is 4, so total 32 mat_multiply
+        for(int curb=0; curb<total_sb; ++curb){
+            const char * src0_ptr_i = (const char *) src0_ptr + (curb*nb02);
+            const char * src1_ptr_i = (const char *) src1_ptr + (curb*r2*nnb12);
+            char * dst_t_i = (char *) dst_t + (curb*r2*nbd2);
+            // printf("curb=%d, ne01=%ld, ne11=%ld, ne10=%ld, r2=%ld, nb00=%ld, nb01=%ld, nb02=%ld, nnb12=%ld, nnb13=%ld, src0_ptr_i=%p, src1_ptr_i=%p, dst_t_i=%p\n",
+            //         curb, ne01, ne11, ne10, r2, nb00, nb01, nb02, nnb12, nnb13, src0_ptr_i, src1_ptr_i, dst_t_i);
+
+            CUBLAS_CHECK(
+            cublasGemmStridedBatchedEx(ctx.cublas_handle(), CUBLAS_OP_T, CUBLAS_OP_N,
+                    ne01, ne11, ne10,
+                    alpha, 
+                    src0_ptr_i, cu_data_type_a, nb01/nb00, 0, // strideA
+                    src1_ptr_i, cu_data_type_b, s11, s12,      // strideB
+                    beta,
+                    dst_t_i, cu_data_type,   ne0, ne1*ne0,      // strideC
+                    r2,
+                    cu_compute_type,
+                    CUBLAS_GEMM_DEFAULT_TENSOR_OP));
+
+        }
+
+        /*
+        for(int i13=0; i13 < ne13; ++i13){
+            for(int i12=0; i12 < ne12; ++i12){
+                // calculate the offsets for src0, src1, dst
+                const int64_t i03 = i13 / r3;
+                const int64_t i02 = i12 / r2;
+                // src0
+                const char * src0_ptr_i = (const char *) src0_ptr + (i02*nb02 + i03*nb03);
+                // src1
+                const char * src1_ptr_i = (const char *) src1_ptr + (i12*nnb12 + i13*nnb13);
+                // dst
+                char * dst_t_i = (      char *)dst_t + (i12*nbd2 + i13*nbd3);
+
+                printf("i12=%ld, i13=%ld, i02=%ld, i03=%ld, src0_ptr_i=%p, src1_ptr_i=%p, dst_t_i=%p\n",
+                       i12, i13, i02, i03, src0_ptr_i, src1_ptr_i, dst_t_i);
+
+                // call cublasGemmStridedBatchedEx
+                CUBLAS_CHECK(
+                cublasGemmEx(ctx.cublas_handle(), CUBLAS_OP_T, CUBLAS_OP_N,
+                        ne01, ne11, ne10,
+                        alpha, src0_ptr_i, cu_data_type_a, nb01/nb00, // strideA
+                               src1_ptr_i, cu_data_type_b, s11,       // strideB
+                        beta,     dst_t_i, cu_data_type,   ne0,       // strideC
+                        cu_compute_type,
+                        CUBLAS_GEMM_DEFAULT_TENSOR_OP));
+            }
+        }
+        */
+
+        /*
         // use cublasGemmBatchedEx
         const int64_t ne23 = ne12*ne13;
 
@@ -1960,6 +2022,7 @@ static void ggml_cuda_mul_mat_batched_cublas_impl(ggml_backend_cuda_context & ct
                 ne23,
                 cu_compute_type,
                 CUBLAS_GEMM_DEFAULT_TENSOR_OP));
+        */
     }
 
     // Convert output back to F32 if needed
