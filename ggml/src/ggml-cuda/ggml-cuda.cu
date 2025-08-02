@@ -45,6 +45,7 @@
 #include "ggml-cuda/gla.cuh"
 #include "ggml-cuda/set-rows.cuh"
 #include "ggml.h"
+#include "ggml-cuda/vendors/hipblaslt_batched_gemm.cuh"
 
 #include <algorithm>
 #include <array>
@@ -98,6 +99,7 @@ int ggml_cuda_get_device() {
     CUDA_CHECK(cudaGetDevice(&id));
     return id;
 }
+
 
 static cudaError_t ggml_cuda_device_malloc(void ** ptr, size_t size, int device) {
     ggml_cuda_set_device(device);
@@ -192,11 +194,11 @@ static ggml_cuda_device_info ggml_cuda_init() {
                 }
             }
         }
-        if (major_version < 4) {
+        //if (major_version < 4) {
             GGML_LOG_DEBUG(GGML_CUDA_NAME " calling rocblas_initialize as a workaround for a rocBLAS bug\n");
             rocblas_initialize();
             CUDA_CHECK(cudaDeviceSynchronize());
-        }
+        //}
     }
 #endif
 
@@ -531,6 +533,7 @@ ggml_backend_cuda_context::~ggml_backend_cuda_context() {
         CUDA_CHECK(cudaEventDestroy(copy_event));
     }
     for (int i = 0; i < GGML_CUDA_MAX_DEVICES; ++i) {
+        ggml::vendors::hipblaslt_batched_gemm_singleton::getInstance().hipblaslt_destroy(i);
         for (int j = 0; j < GGML_CUDA_MAX_STREAMS; ++j) {
             if (streams[i][j] != nullptr) {
                 CUDA_CHECK(cudaStreamDestroy(streams[i][j]));
@@ -1772,6 +1775,11 @@ static __global__ void k_compute_batched_ptrs(
     ptrs_src[0*ne23 + i12 + i13*ne12] = (const char *) src0_as_f16 + i02*nb02 + i03*nb03;
     ptrs_src[1*ne23 + i12 + i13*ne12] = (const char *) src1_as_f16 + i12*nb12 + i13*nb13;
     ptrs_dst[0*ne23 + i12 + i13*ne12] = (      char *)         dst + i12*nbd2 + i13*nbd3;
+
+    // int64_t ind1 = 0*ne23 + i12 + i13*ne12;
+    // int64_t ind2 = 1*ne23 + i12 + i13*ne12;
+    // printf("ind1: %ld, ind2: %ld, ptrs_src0: %p, ptrs_src1: %p, ptrs_dst: %p\n", ind1, ind2, ptrs_src[ind1], ptrs_src[ind2], ptrs_dst[ind1]);
+
 }
 
 // Type traits for mapping ggml types to CUDA/cuBLAS types
@@ -1836,6 +1844,9 @@ static void ggml_cuda_mul_mat_batched_cublas_impl(ggml_backend_cuda_context & ct
     const int64_t ne_dst = ggml_nelements(dst);
     cudaStream_t main_stream = ctx.stream();
     CUBLAS_CHECK(cublasSetStream(ctx.cublas_handle(), main_stream));
+
+    auto& instance = ggml::vendors::hipblaslt_batched_gemm_singleton::getInstance();
+    instance.set_stream(ctx.device, main_stream);
 
     float * dst_ddf = (float *) dst->data;
     const size_t ts_src1 = ggml_type_size(src1->type);
@@ -1931,7 +1942,6 @@ static void ggml_cuda_mul_mat_batched_cublas_impl(ggml_backend_cuda_context & ct
     } else {
         // use cublasGemmBatchedEx
         const int64_t ne23 = ne12*ne13;
-
         ggml_cuda_pool_alloc<const void *> ptrs_src(ctx.pool(), 2*ne23);
         ggml_cuda_pool_alloc<      void *> ptrs_dst(ctx.pool(), 1*ne23);
 
@@ -1951,6 +1961,16 @@ static void ggml_cuda_mul_mat_batched_cublas_impl(ggml_backend_cuda_context & ct
 
         CUDA_CHECK(cudaGetLastError());
 
+        CUBLAS_CHECK(ggml::vendors::hipblasGemmBatchedEx(ctx.cublas_handle(), CUBLAS_OP_T, CUBLAS_OP_N,
+                ne01, ne11, ne10,
+                alpha, (const void **) (ptrs_src.get() + 0*ne23), cu_data_type_a, nb01/nb00,
+                       (const void **) (ptrs_src.get() + 1*ne23), cu_data_type_b, s11,
+                beta,  (      void **) (ptrs_dst.get() + 0*ne23), cu_data_type,   ne0,
+                ne23,
+                cu_compute_type,
+                CUBLAS_GEMM_DEFAULT_TENSOR_OP));
+
+        /*
         CUBLAS_CHECK(
         cublasGemmBatchedEx(ctx.cublas_handle(), CUBLAS_OP_T, CUBLAS_OP_N,
                 ne01, ne11, ne10,
@@ -1960,6 +1980,9 @@ static void ggml_cuda_mul_mat_batched_cublas_impl(ggml_backend_cuda_context & ct
                 ne23,
                 cu_compute_type,
                 CUBLAS_GEMM_DEFAULT_TENSOR_OP));
+
+        */
+
     }
 
     // Convert output back to F32 if needed
