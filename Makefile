@@ -782,7 +782,7 @@ ifdef GGML_HIP
 
 	MK_LDFLAGS += -L$(ROCM_PATH)/lib -Wl,-rpath=$(ROCM_PATH)/lib
 	MK_LDFLAGS += -L$(ROCM_PATH)/lib64 -Wl,-rpath=$(ROCM_PATH)/lib64
-	MK_LDFLAGS += -lhipblas -lamdhip64 -lrocblas
+	MK_LDFLAGS += -lhipblas -lamdhip64 -lrocblas -lhipblaslt
 
 	HIPCC ?= $(CCACHE) $(ROCM_PATH)/bin/hipcc
 

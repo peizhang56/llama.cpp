@@ -192,11 +192,11 @@ static ggml_cuda_device_info ggml_cuda_init() {
                 }
             }
         }
-        if (major_version < 4) {
+        //if (major_version < 4) {
             GGML_LOG_DEBUG(GGML_CUDA_NAME " calling rocblas_initialize as a workaround for a rocBLAS bug\n");
             rocblas_initialize();
             CUDA_CHECK(cudaDeviceSynchronize());
-        }
+        //}
     }
 #endif
 
@@ -538,6 +538,9 @@ ggml_backend_cuda_context::~ggml_backend_cuda_context() {
         }
         if (cublas_handles[i] != nullptr) {
             CUBLAS_CHECK(cublasDestroy(cublas_handles[i]));
+        }
+        if(hipblas_lt_handles[i] != nullptr) {
+            CHECK_HIPBLASLT_ERROR(hipblasLtDestroy(hipblas_lt_handles[i]));
         }
     }
 }

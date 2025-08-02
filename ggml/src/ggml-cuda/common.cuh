@@ -28,6 +28,7 @@
 
 #if defined(GGML_USE_HIP)
 #include "vendors/hip.h"
+
 #elif defined(GGML_USE_MUSA)
 #include "vendors/musa.h"
 #else
@@ -164,6 +165,17 @@ void ggml_cuda_error(const char * stmt, const char * func, const char * file, in
         }
     }
 #endif // CUDART_VERSION >= 12000
+
+
+#ifndef CHECK_HIPBLASLT_ERROR
+#define CHECK_HIPBLASLT_ERROR(error)                                                      \
+    if(error != HIPBLAS_STATUS_SUCCESS)                                                   \
+    {                                                                                     \
+        fprintf(stderr, "hipBLASLt error(Err=%d) at %s:%d\n", error, __FILE__, __LINE__); \
+        fprintf(stderr, "\n");                                                            \
+        exit(EXIT_FAILURE);                                                               \
+    }
+#endif
 
 #define CUBLAS_CHECK(err) CUDA_CHECK_GEN(err, CUBLAS_STATUS_SUCCESS, cublas_get_error_str)
 
@@ -825,6 +837,7 @@ struct ggml_backend_cuda_context {
 
     cudaStream_t streams[GGML_CUDA_MAX_DEVICES][GGML_CUDA_MAX_STREAMS] = { { nullptr } };
     cublasHandle_t cublas_handles[GGML_CUDA_MAX_DEVICES] = {nullptr};
+    hipblasLtHandle_t hipblas_lt_handles[GGML_CUDA_MAX_DEVICES] = {nullptr};
 
     std::unique_ptr<ggml_cuda_graph> cuda_graph;
 
@@ -852,12 +865,19 @@ struct ggml_backend_cuda_context {
             ggml_cuda_set_device(device);
             CUBLAS_CHECK(cublasCreate(&cublas_handles[device]));
             CUBLAS_CHECK(cublasSetMathMode(cublas_handles[device], CUBLAS_TF32_TENSOR_OP_MATH));
+            CHECK_HIPBLASLT_ERROR(hipblasLtCreate(&hipblas_lt_handles[device]));
         }
         return cublas_handles[device];
     }
 
     cublasHandle_t cublas_handle() {
         return cublas_handle(device);
+    }
+
+
+    hipblasLtHandle_t hipblaslt_handle() {
+        (void) cublas_handle(device);
+        return hipblas_lt_handles[device];
     }
 
     // pool
