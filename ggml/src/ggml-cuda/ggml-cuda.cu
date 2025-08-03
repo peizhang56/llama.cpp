@@ -99,6 +99,20 @@ int ggml_cuda_get_device() {
     return id;
 }
 
+auto ConstructHipBlasLTGroupedGemm(ggml_backend_cuda_context & ctx, hipblasOperation_t transa, hipblasOperation_t transb,
+                                   hipDataType da, hipDataType db, hipDataType dc, hipblasComputeType_t compute_type,
+                                   int m, int n, int k, const void *alpha, const void *A, int lda,
+                                   const void *B, int ldb, const void *beta, void *C, int ldc) {
+    hipblasLtMatmulDesc_t matmul_desc;
+    CHECK_HIPBLASLT_ERROR(hipblasLtMatmulDescCreate(&matmul_desc, HIPBLAS_COMPUTE_32F_FAST_16F, HIPBLAS_R_32F));
+    CHECK_HIPBLASLT_ERROR(hipblasLtMatmulDescSetAttribute(matmul_desc, HIPBLASLT_MATMUL_DESC_TRANSA, &transa, sizeof(transa)));
+    CHECK_HIPBLASLT_ERROR(hipblasLtMatmulDescSetAttribute(matmul_desc, HIPBLAS
+
+}
+
+
+
+
 static cudaError_t ggml_cuda_device_malloc(void ** ptr, size_t size, int device) {
     ggml_cuda_set_device(device);
     cudaError_t err;
@@ -1935,6 +1949,20 @@ static void ggml_cuda_mul_mat_batched_cublas_impl(ggml_backend_cuda_context & ct
         // use cublasGemmBatchedEx
         const int64_t ne23 = ne12*ne13;
 
+        auto userArgsSize = ne23 * sizeof(hipblaslt_ext::UserArguments);
+        ggml_cuda_pool_alloc<const void *> hipblasltUserArgs(ctx.pool(), userArgsSize);
+        hipblaslt_ext::UserArguments* d_userArgs = (hipblaslt_ext::UserArguments*) hipblasltUserArgs.get();
+
+        hipblasLtHandle_t& handle = ctx.hipblaslt_handle();
+        hipblaslt_ext::GroupedGemm groupedgemm(handle, CUBLAS_OP_T, CUBLAS_OP_N, cu_data_type_a, cu_data_type_b, cu_data_type, cu_data_type, cu_compute_type);
+
+        auto max_workspace_size = ne23 * sizeof(hipblaslt_ext::UserArguments);
+
+
+
+
+        /*
+
         ggml_cuda_pool_alloc<const void *> ptrs_src(ctx.pool(), 2*ne23);
         ggml_cuda_pool_alloc<      void *> ptrs_dst(ctx.pool(), 1*ne23);
 
@@ -1963,6 +1991,8 @@ static void ggml_cuda_mul_mat_batched_cublas_impl(ggml_backend_cuda_context & ct
                 ne23,
                 cu_compute_type,
                 CUBLAS_GEMM_DEFAULT_TENSOR_OP));
+
+        */
     }
 
     // Convert output back to F32 if needed
