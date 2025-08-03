@@ -99,52 +99,6 @@ int ggml_cuda_get_device() {
     return id;
 }
 
-
-class UserArgsHostSingleton{
-public:
-    static UserArgsHostSingleton& getInstance() {
-        static UserArgsHostSingleton instance; // Guaranteed to be destroyed.
-        return instance;
-    }
-
-    ~UserArgsHostSingleton() {
-        for (auto& user_arg : user_args) {
-            if (user_arg != nullptr) {
-                hipHostFree(user_arg);
-                user_arg = nullptr;
-            }
-        }
-    }
-
-    void init(int batch_count) {
-        if(!user_args.empty() && user_args[0] != nullptr) {
-            // already initialized
-            return;
-        }
-        user_args = std::vector<hipblaslt_ext::UserArguments*>(capacity, nullptr);
-        for(int i = 0; i < user_args.size(); ++i) {
-            if (user_args[i] == nullptr) {
-                hipHostMalloc((void**)&user_args[i], batch_count *sizeof(hipblaslt_ext::UserArguments));
-            }
-        }
-        st = 0;
-    }
-
-    hipblaslt_ext::UserArguments* get_user_args(){
-        auto* ret = user_args[st];
-        st = (st + 1) % capacity;
-        return ret;
-    }
-
-    
-
-private:
-    std::vector<hipblaslt_ext::UserArguments*> user_args;
-    int st = 0;
-    int capacity{10};
-
-};
-
 inline hipDataType get_hip_datatype(hipblasDatatype_t dt){
     switch (dt)
     {
@@ -2071,10 +2025,6 @@ static void ggml_cuda_mul_mat_batched_cublas_impl(ggml_backend_cuda_context & ct
         size_t nnb12 = (src1->type == src0_type) ? nb12 : s12*src1_stride_size;
         size_t nnb13 = (src1->type == src0_type) ? nb13 : s13*src1_stride_size;
 
-        /*
-        size_t nnb12 = (src1->type == src0_type) ? nb12 : s12*src1_stride_size;
-        size_t nnb13 = (src1->type == src0_type) ? nb13 : s13*src1_stride_size;
-
         dim3 block_dims(ne13, ne12);
         k_compute_batched_ptrs_t<<<1, block_dims, 0, main_stream>>>(
                 src0_ptr, src1_ptr, dst_t,
@@ -2095,7 +2045,6 @@ static void ggml_cuda_mul_mat_batched_cublas_impl(ggml_backend_cuda_context & ct
             printf("Failed to compute batched pointers for matrix multiplication\n");
             GGML_ABORT("Failed to compute batched pointers for matrix multiplication");
         }
-        */
 
         hipblaslt_ext::GemmPreference gemmPref;
         gemmPref.setMaxWorkspaceBytes(max_workspace_size - userArgsSize);
@@ -2180,37 +2129,6 @@ static void ggml_cuda_mul_mat_batched_cublas_impl(ggml_backend_cuda_context & ct
             printf("Failed to initialize batched matrix multiplication with heuristic result\n");
             GGML_ABORT("Failed to initialize batched matrix multiplication");
         }
-
-        UserArgsHostSingleton::getInstance().init(ne23);
-        auto* userArgs = UserArgsHostSingleton::getInstance().get_user_args();
-        if(userArgs == nullptr) {
-            printf("Failed to get user arguments for batched matrix multiplication\n");
-            GGML_ABORT("Failed to get user arguments for batched matrix multiplication");
-        }
-        groupedgemm.getDefaultValueForDeviceUserArguments(userArgs);
-        for(int batch = 0; batch < ne23; batch++)
-        {
-            userArgs[batch].m        = ne01;
-            userArgs[batch].n        = ne11;
-            userArgs[batch].k        = ne10;
-            userArgs[batch].strideA1 = nb01/nb00;
-            userArgs[batch].strideB1 = s11;
-            userArgs[batch].strideC1 = ne0;
-            userArgs[batch].strideD1 = ne0;
-            userArgs[batch].strideA2 = (nb01/nb00) * ne01;
-            userArgs[batch].strideB2 = s11 * ne11;
-            userArgs[batch].strideC2 = ne0 * ne11;
-            userArgs[batch].strideD2 = ne0 * ne11;
-            userArgs[batch].batch    = 1;
-            userArgs[batch].a        = (void *)(inputs[batch].a);
-            userArgs[batch].b        = (void *)(inputs[batch].b);
-            userArgs[batch].c        = (void *)(inputs[batch].c);
-            userArgs[batch].d        = (void *)(inputs[batch].d);
-            userArgs[batch].alpha[0] = 1;
-            userArgs[batch].beta[0]  = 0;
-        }
-
-        hipMemcpyAsync(d_userArgs, userArgs, userArgsSize, hipMemcpyHostToDevice, main_stream);
 
         if(groupedgemm.run(d_userArgs, main_stream) != HIPBLAS_STATUS_SUCCESS) {
             printf("Failed to run batched matrix multiplication\n");
