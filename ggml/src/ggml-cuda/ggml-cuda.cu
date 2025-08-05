@@ -129,6 +129,188 @@ inline hipblasComputeType_t get_hip_compute_type(cublasComputeType_t ct){
     return HIPBLAS_COMPUTE_16F; // default to 16F
 }
 
+struct gemmProblemDesc{
+    hipblasOperation_t op_a;
+    hipblasOperation_t op_b;
+    hipDataType type_a;
+    hipDataType type_b;
+    hipDataType type_c;
+    hipblasComputeType_t type_compute;
+    int64_t m = 0;
+    int64_t n = 0;
+    int64_t k = 0;
+    int64_t lda = 0;
+    int64_t ldb = 0;
+    int64_t ldc = 0;
+    int64_t stride_a = 0;
+    int64_t stride_b = 0;
+    int64_t stride_c = 0;
+    int64_t batch_count = 0;
+    std::string hash;
+
+    void process_hash(){
+        std::stringstream ss;
+        ss << op_a << "|" << op_b << "|" << type_a << "|" << type_b << "|" << type_c << "|" << type_compute
+           << "|" << m << "|" << n << "|" << k << "|" << lda << "|" << ldb << "|" << ldc
+           << "|" << stride_a << "|" << stride_b << "|" << stride_c
+           << "|" << batch_count;
+        hash = ss.str();
+    }
+};
+
+
+class hipblasLtBatchedGemm{
+public:
+    hipblasLtBatchedGemm(hipblasLtHandle_t handle, gemmProblemDesc& in_desc, size_t workspace_size) :
+        desc(in_desc),
+        grouped_gemm(handle, in_desc.op_a, in_desc.op_b, in_desc.type_a, in_desc.type_b, in_desc.type_c, in_desc.type_c, in_desc.type_compute) {
+            gemmPref.setMaxWorkspaceBytes(workspace_size);
+            problemType.op_a         = in_desc.op_a;
+            problemType.op_b         = in_desc.op_b;
+            problemType.type_a       = in_desc.type_a;
+            problemType.type_b       = in_desc.type_b;
+            problemType.type_c       = in_desc.type_c;
+            problemType.type_d       = in_desc.type_c;
+            problemType.type_compute = in_desc.type_compute;
+
+    }
+
+    bool initialize(std::vector<hipblaslt_ext::GemmInputs> &inputs, void* d_workspace) {
+        if( initialized ) {
+            return true;
+        }
+        std::vector<int64_t>                     Ms(desc.batch_count, desc.m);
+        std::vector<int64_t>                     Ns(desc.batch_count, desc.n);
+        std::vector<int64_t>                     Ks(desc.batch_count, desc.k);
+        std::vector<int64_t>                     ldas(desc.batch_count, desc.lda);
+        std::vector<int64_t>                     ldbs(desc.batch_count, desc.ldb);
+        std::vector<int64_t>                     ldcs(desc.batch_count, desc.ldc);
+        std::vector<int64_t>                     ldds(desc.batch_count, desc.ldc);
+        std::vector<int64_t>                     strideas(desc.batch_count, desc.stride_a);
+        std::vector<int64_t>                     stridebs(desc.batch_count, desc.stride_b);
+        std::vector<int64_t>                     stridecs(desc.batch_count, desc.stride_c);
+        std::vector<int64_t>                     strideds(desc.batch_count, desc.stride_c);
+        std::vector<int64_t>                     batch_counts(desc.batch_count, 1);
+        std::vector<hipblaslt_ext::GemmEpilogue> epilogues(desc.batch_count);
+        grouped_gemm.setProblem(Ms,
+                Ns,
+                Ks,
+                batch_counts,
+                ldas,
+                ldbs,
+                ldcs,
+                ldds,
+                strideas,
+                stridebs,
+                stridecs,
+                strideds,
+                epilogues,
+                inputs,
+                problemType);
+        const int request_solutions = 1;
+        std::vector<hipblasLtMatmulHeuristicResult_t> heuristicResults;
+        if(grouped_gemm.algoGetHeuristic(request_solutions, gemmPref, heuristicResults) != HIPBLAS_STATUS_SUCCESS) {
+            printf("Failed to get heuristic results for batched matrix multiplication\n");
+            return false;
+        }
+        if (heuristicResults.empty()) {
+            printf("No heuristic results found for batched matrix multiplication\n");
+            return false;
+        }
+
+        hipblasLtMatmulHeuristicResult_t heuristicResult = heuristicResults[0];
+        if(grouped_gemm.initialize(heuristicResult.algo, d_workspace, false) != HIPBLAS_STATUS_SUCCESS) {
+            printf("Failed to initialize batched matrix multiplication with heuristic result\n");
+            return false;
+        }
+        initialized = true;
+        return true;
+    }
+
+    bool run_gemm(void* d_userArgs, cudaStream_t stream) {
+        if(!initialized) {
+            printf("Batched matrix multiplication not initialized\n");
+            return false;
+        }
+        if(grouped_gemm.run(d_userArgs, stream) != HIPBLAS_STATUS_SUCCESS) {
+            printf("Failed to run batched matrix multiplication\n");
+            return false;
+        }
+        return true;
+    }
+
+private:
+    bool initialized = false;
+    gemmProblemDesc desc;
+    hipblaslt_ext::GemmPreference gemmPref;
+    hipblaslt_ext::GemmProblemType problemType;
+    hipblaslt_ext::GroupedGemm grouped_gemm;
+};
+
+class TestSingleton {
+public:
+    static TestSingleton & getInstance() {
+        static TestSingleton instance;
+        return instance;
+    }
+
+    std::shared_ptr<ggml_cuda_pool_alloc<const void *>> getStreamMemoryPool(cudaStream_t stream, ggml_backend_cuda_context & ctx, size_t max_workspace_size) {
+        //std::lock_guard<std::mutex> lock(stream_memory_pool_mutex);
+        if(stream_memory_pools.count(stream) == 0) {
+            //const size_t max_workspace_size = 134217728;
+            stream_memory_pools[stream] = std::make_shared<ggml_cuda_pool_alloc<const void *>>(ctx.pool(), max_workspace_size);
+        }
+        return stream_memory_pools[stream];
+    }
+
+    void setStreamBatchedGemm(cudaStream_t stream, const std::string& problem_hash, std::shared_ptr<hipblasLtBatchedGemm> gemm) {
+        //std::lock_guard<std::mutex> lock(stream_memory_pool_mutex);
+        if(stream_batched_gemms.count(stream) == 0) {
+            stream_batched_gemms[stream] = std::unordered_map<std::string, std::shared_ptr<hipblasLtBatchedGemm>>();
+        }
+        stream_batched_gemms[stream][problem_hash] = std::move(gemm);
+    }
+
+    std::shared_ptr<hipblasLtBatchedGemm> get_gem(cudaStream_t stream, const std::string& problem_hash){
+        //std::lock_guard<std::mutex> lock(stream_memory_pool_mutex);
+        if(stream_batched_gemms.count(stream) == 0) {
+            return nullptr;
+        }
+        auto & gemms = stream_batched_gemms[stream];
+        if(gemms.count(problem_hash) == 0) {
+            return nullptr;
+        }
+        return gemms[problem_hash];
+    }
+
+    void reset() {
+        for(auto & pair : stream_batched_gemms) {
+            auto & gemms = pair.second;
+            for(auto & gemm_pair : gemms) {
+                auto & gemm = gemm_pair.second;
+                if(gemm) {
+                    gemm.reset();
+                }
+            }
+            gemms.clear();
+        }
+        stream_batched_gemms.clear();
+        
+        for(auto & pair : stream_memory_pools) {
+            auto & pool = pair.second;
+            if(pool) {
+                pool.reset();
+            }
+        }
+        stream_memory_pools.clear();
+    }
+
+private:
+    //std::mutex stream_memory_pool_mutex;
+    std::unordered_map<cudaStream_t, std::shared_ptr<ggml_cuda_pool_alloc<const void *>>> stream_memory_pools;
+    std::unordered_map<cudaStream_t, std::unordered_map<std::string, std::shared_ptr<hipblasLtBatchedGemm>>> stream_batched_gemms;
+};
+
 static cudaError_t ggml_cuda_device_malloc(void ** ptr, size_t size, int device) {
     ggml_cuda_set_device(device);
     cudaError_t err;
@@ -573,6 +755,7 @@ ggml_backend_cuda_context::~ggml_backend_cuda_context() {
             CHECK_HIPBLASLT_ERROR(hipblasLtDestroy(hipblas_lt_handles[i]));
         }
     }
+    TestSingleton::getInstance().reset();
 }
 
 
@@ -2011,17 +2194,15 @@ static void ggml_cuda_mul_mat_batched_cublas_impl(ggml_backend_cuda_context & ct
         // use cublasGemmBatchedEx
         const int64_t ne23 = ne12*ne13;
         size_t src1_stride_size = sizeof(cuda_t);
-
-        //printf("Using batched matrix multiplication with %d batches\n", (int)ne23);
         const size_t max_workspace_size = 134217728;
-        ggml_cuda_pool_alloc<const void *> hipblasltUserArgs(ctx.pool(), max_workspace_size);
-        if(!hipblasltUserArgs.get()) {
-            printf("Failed to allocate memory for hipblasltUserArgs\n");
-            GGML_ABORT("Failed to allocate memory for hipblasltUserArgs");
+        auto pool_allocator = TestSingleton::getInstance().getStreamMemoryPool(main_stream, ctx, max_workspace_size);
+        if(!pool_allocator) {
+            printf("Failed to get stream memory pool for batched matrix multiplication\n");
+            GGML_ABORT("Failed to get stream memory pool for batched matrix multiplication");
         }
+
         auto userArgsSize = ne23 * sizeof(hipblaslt_ext::UserArguments);
-        hipblaslt_ext::UserArguments* d_userArgs = (hipblaslt_ext::UserArguments*) hipblasltUserArgs.get();
-        void* d_workspace = (void*)((char* ) hipblasltUserArgs.get() + userArgsSize); // Use the allocated user arguments as workspace
+        hipblaslt_ext::UserArguments* d_userArgs = (hipblaslt_ext::UserArguments*) pool_allocator->get(); 
         size_t nnb12 = (src1->type == src0_type) ? nb12 : s12*src1_stride_size;
         size_t nnb13 = (src1->type == src0_type) ? nb13 : s13*src1_stride_size;
 
@@ -2040,99 +2221,63 @@ static void ggml_cuda_mul_mat_batched_cublas_impl(ggml_backend_cuda_context & ct
                 nbd2, nbd3,
                 r2, r3);
 
-
         if (cudaGetLastError() != cudaSuccess) {
             printf("Failed to compute batched pointers for matrix multiplication\n");
             GGML_ABORT("Failed to compute batched pointers for matrix multiplication");
         }
 
-        hipblaslt_ext::GemmPreference gemmPref;
-        gemmPref.setMaxWorkspaceBytes(max_workspace_size - userArgsSize);
+        gemmProblemDesc problemDesc{
+            .op_a         = HIPBLAS_OP_T,
+            .op_b         = HIPBLAS_OP_N,
+            .type_a       = get_hip_datatype(cu_data_type_a),
+            .type_b       = get_hip_datatype(cu_data_type_b),
+            .type_c       = get_hip_datatype(cu_data_type),
+            .type_compute = get_hip_compute_type(cu_compute_type),
+            .m            = ne01,
+            .n            = ne11,
+            .k            = ne10,
+            .lda         = (int64_t)(nb01/nb00),
+            .ldb         = s11,
+            .ldc         = ne0,
+            .stride_a    = (int64_t)(nb01/nb00) * ne01,
+            .stride_b    = s11 * ne11,
+            .stride_c    = ne0 * ne11,
+            .batch_count  = ne23,
+        };
+        problemDesc.process_hash();
+        auto gemm = TestSingleton::getInstance().get_gem(main_stream, problemDesc.hash);
+        if(!gemm){
+            //printf("Creating new hipblasLtBatchedGemm for problemDesc with hash %s\n", problemDesc.hash.c_str());
+            size_t workspace_size = max_workspace_size - userArgsSize;
+            auto new_gemm = std::make_shared<hipblasLtBatchedGemm>(ctx.hipblaslt_handle(), problemDesc, workspace_size);
+            std::vector<hipblaslt_ext::GemmInputs> inputs(problemDesc.batch_count);
+            for(int i13=0; i13 < ne13; ++i13){
+                for(int i12=0; i12 < ne12; ++i12){
+                    // calculate the offsets for src0, src1, dst
+                    const int64_t i03 = i13 / r3;
+                    const int64_t i02 = i12 / r2;
 
-        auto hip_data_type_a = get_hip_datatype(cu_data_type_a);
-        auto hip_data_type_b = get_hip_datatype(cu_data_type_b);
-        auto hip_data_type   = get_hip_datatype(cu_data_type);
-        auto hip_compute_type = get_hip_compute_type(cu_compute_type);
-
-        auto handle = ctx.hipblaslt_handle();
-        hipblaslt_ext::GroupedGemm groupedgemm(handle, HIPBLAS_OP_T, HIPBLAS_OP_N, hip_data_type_a, hip_data_type_b, hip_data_type, hip_data_type, hip_compute_type);
-
-        hipblaslt_ext::GemmProblemType problemType;
-        problemType.op_a         = HIPBLAS_OP_T;
-        problemType.op_b         = HIPBLAS_OP_N;
-        problemType.type_a       = hip_data_type_a;
-        problemType.type_b       = hip_data_type_b;
-        problemType.type_c       = hip_data_type;
-        problemType.type_d       = hip_data_type;
-        problemType.type_compute = hip_compute_type;
-
-        std::vector<int64_t>                     Ms(ne23, ne01);
-        std::vector<int64_t>                     Ns(ne23, ne11);
-        std::vector<int64_t>                     Ks(ne23, ne10);
-        std::vector<int64_t>                     ldas(ne23, nb01/nb00);
-        std::vector<int64_t>                     ldbs(ne23, s11);
-        std::vector<int64_t>                     ldcs(ne23, ne0);
-        std::vector<int64_t>                     ldds(ne23, ne0);
-        std::vector<int64_t>                     strideas(ne23, (nb01/nb00) * ne01);
-        std::vector<int64_t>                     stridebs(ne23, s11 * ne11);
-        std::vector<int64_t>                     stridecs(ne23, ne0 * ne11);
-        std::vector<int64_t>                     strideds(ne23, ne0 * ne11);
-        std::vector<int64_t>                     batch_counts(ne23, 1);
-        std::vector<hipblaslt_ext::GemmEpilogue> epilogues(ne23);
-        std::vector<hipblaslt_ext::GemmInputs>   inputs(ne23);
-
-        for(int i13=0; i13 < ne13; ++i13){
-            for(int i12=0; i12 < ne12; ++i12){
-                // calculate the offsets for src0, src1, dst
-                const int64_t i03 = i13 / r3;
-                const int64_t i02 = i12 / r2;
-
-                int target_batch = 0*ne23 + i12 + i13*ne12;
-                inputs[target_batch].a = (void*)((const char *) src0_ptr + (i02*nb02 + i03*nb03));
-                inputs[target_batch].b = (void*)((const char *) src1_ptr + (i12*nnb12 + i13*nnb13));
-                inputs[target_batch].c = (void*)((      char *)dst_t + (i12*nbd2 + i13*nbd3));
-                inputs[target_batch].d = (void*)((      char *)dst_t + (i12*nbd2 + i13*nbd3));
-                inputs[target_batch].alpha = alpha;
-                inputs[target_batch].beta = beta;
+                    int target_batch = 0*ne23 + i12 + i13*ne12;
+                    inputs[target_batch].a = (void*)((const char *) src0_ptr + (i02*nb02 + i03*nb03));
+                    inputs[target_batch].b = (void*)((const char *) src1_ptr + (i12*nnb12 + i13*nnb13));
+                    inputs[target_batch].c = (void*)((      char *)dst_t + (i12*nbd2 + i13*nbd3));
+                    inputs[target_batch].d = (void*)((      char *)dst_t + (i12*nbd2 + i13*nbd3));
+                    inputs[target_batch].alpha = alpha;
+                    inputs[target_batch].beta = beta;
+                }
             }
+            void* d_workspace = (void*)((char* ) pool_allocator->get() + userArgsSize);
+            if(!new_gemm->initialize(inputs, d_workspace)) {
+                printf("Failed to run batched matrix multiplication with cublasGemmBatchedEx\n");
+                GGML_ABORT("Failed to run batched matrix multiplication with cublasGemmBatchedEx");
+            }
+            TestSingleton::getInstance().setStreamBatchedGemm(main_stream, problemDesc.hash, new_gemm);
+            gemm = new_gemm;
         }
 
-        groupedgemm.setProblem(Ms,
-                Ns,
-                Ks,
-                batch_counts,
-                ldas,
-                ldbs,
-                ldcs,
-                ldds,
-                strideas,
-                stridebs,
-                stridecs,
-                strideds,
-                epilogues,
-                inputs,
-                problemType);
-
-        const int request_solutions = 1;
-        std::vector<hipblasLtMatmulHeuristicResult_t> heuristicResults;
-        if(groupedgemm.algoGetHeuristic(request_solutions, gemmPref, heuristicResults) != HIPBLAS_STATUS_SUCCESS) {
-            printf("Failed to get heuristic results for batched matrix multiplication\n");
-            GGML_ABORT("Failed to get heuristic results for batched matrix multiplication");
-        }
-        if (heuristicResults.empty()) {
-            printf("No heuristic results found for batched matrix multiplication\n");
-            GGML_ABORT("No heuristic results found for batched matrix multiplication");
-        }
-
-        hipblasLtMatmulHeuristicResult_t heuristicResult = heuristicResults[0];
-        if(groupedgemm.initialize(heuristicResult.algo, d_workspace, false) != HIPBLAS_STATUS_SUCCESS) {
-            printf("Failed to initialize batched matrix multiplication with heuristic result\n");
-            GGML_ABORT("Failed to initialize batched matrix multiplication");
-        }
-
-        if(groupedgemm.run(d_userArgs, main_stream) != HIPBLAS_STATUS_SUCCESS) {
-            printf("Failed to run batched matrix multiplication\n");
-            GGML_ABORT("Failed to run batched matrix multiplication");
+        if(!gemm->run_gemm(d_userArgs, main_stream)) {
+            printf("Failed to run batched matrix multiplication with cublasGemmBatchedEx\n");
+            GGML_ABORT("Failed to run batched matrix multiplication with cublasGemmBatchedEx");
         }
 
         //CUDA_CHECK(cudaStreamSynchronize(main_stream));
