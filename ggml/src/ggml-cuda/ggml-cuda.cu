@@ -1964,6 +1964,8 @@ static void ggml_cuda_mul_mat_batched_cublas_impl(ggml_backend_cuda_context & ct
 
         CUDA_CHECK(cudaGetLastError());
 
+        CUDA_CHECK(cudaStreamSynchronize(main_stream));
+        auto start = std::chrono::high_resolution_clock::now();
         CUBLAS_CHECK(
         cublasGemmBatchedEx(ctx.cublas_handle(), CUBLAS_OP_T, CUBLAS_OP_N,
                 ne01, ne11, ne10,
@@ -1973,6 +1975,16 @@ static void ggml_cuda_mul_mat_batched_cublas_impl(ggml_backend_cuda_context & ct
                 ne23,
                 cu_compute_type,
                 CUBLAS_GEMM_DEFAULT_TENSOR_OP));
+        auto end = std::chrono::high_resolution_clock::now();
+        auto duration = std::chrono::duration_cast<std::chrono::microseconds>(end - start);
+        static int64_t total_duration = 0;
+        static int64_t total_calls = 0;
+        ++total_calls;
+        if( total_calls > 2) {
+            // The very first two calls are usually much slower due to initialization.
+            total_duration += duration.count();
+            printf("cublasGemmBatchedEx API call: current %lld us, avg: %lld, totoal cnt: %lld\n", (long long)duration.count(), total_duration / (total_calls-2), (long long)total_calls);
+        }
     }
 
     // Convert output back to F32 if needed
