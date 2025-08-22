@@ -200,11 +200,11 @@ static ggml_cuda_device_info ggml_cuda_init() {
                 }
             }
         }
-        if (major_version < 4) {
+        //if (major_version < 4) {
             GGML_LOG_DEBUG(GGML_CUDA_NAME " calling rocblas_initialize as a workaround for a rocBLAS bug\n");
             rocblas_initialize();
             CUDA_CHECK(cudaDeviceSynchronize());
-        }
+        //}
     }
 #endif
 

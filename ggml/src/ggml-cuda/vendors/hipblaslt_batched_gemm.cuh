@@ -181,7 +181,7 @@ public:
         grouped_gemm_ = std::make_unique<hipblaslt_ext::GroupedGemm>(ctx.handle, prob.op_a, prob.op_b, 
             prob.type_a, prob.type_b, prob.type_c, prob.type_c, prob.type_compute);
 
-        hipblasStatus_t status = init_problem(prob, workspace_left);
+        hipblasStatus_t status = init_problem(prob, ctx, workspace_left, ctx.workspace_size - user_arg_size_in_bytes);
         if(status != HIPBLAS_STATUS_SUCCESS) {
             printf("Failed to initialize batched matrix multiplication problem\n");
             return status;
@@ -210,16 +210,59 @@ public:
             printf("hipblaslt_batched_gemm: Failed to launch kernel k_hipblaslt_args: %s\n", cudaGetErrorString(cudaGetLastError()));
             return HIPBLAS_STATUS_INTERNAL_ERROR;
         }
-        hipblasStatus_t status = grouped_gemm_->run(d_userArgs_, stream);
-        if(status != HIPBLAS_STATUS_SUCCESS) {
-            printf("Failed to run batched matrix multiplication with cublasGemmBatchedEx\n");
-            return status;
+        printf("Running: %s \n", prob.hash.c_str());
+        for(int i=0; i< validIdx_.size(); i++) {
+            int idx = validIdx_[i];
+            hipblasStatus_t status = grouped_gemm_->initialize(heuristicResult_[idx].algo, workspace_);
+            if(status != HIPBLAS_STATUS_SUCCESS) {
+                printf("Failed to initialize %d: \n", idx);
+                return status;
+            }
+            float      eventMs;
+            hipEvent_t start, stop;
+            static_cast<void>(hipEventCreate(&start));
+            static_cast<void>(hipEventCreate(&stop));
+            static_cast<void>(hipEventRecord(start, stream));
+
+            status = grouped_gemm_->run(d_userArgs_, stream);
+            if(status != HIPBLAS_STATUS_SUCCESS) {
+                printf("Failed to run batched matrix multiplication with cublasGemmBatchedEx\n");
+                return status;
+            }
+            static_cast<void>(hipEventRecord(stop, stream));
+            static_cast<void>(hipEventSynchronize(stop));
+            static_cast<void>(hipEventElapsedTime(&eventMs, start, stop));
+            static_cast<void>(hipEventDestroy(start));
+            static_cast<void>(hipEventDestroy(stop));
+            printf("eventMS is: %f \n", eventMs);
         }
+
+
+
         return HIPBLAS_STATUS_SUCCESS;
     }
 
 private:
-    hipblasStatus_t init_problem(const hipblaslt_batched_gemm_problem_desc& prob, void* workspace_left) {
+    hipblasStatus_t init_problem(const hipblaslt_batched_gemm_problem_desc& prob, const hipblaslt_batched_gemm_ctx_data& ctx, void* workspace_left, size_t max_workspace_size) {
+        workspace_ = workspace_left;
+        std::vector<hipblasLtMatmulHeuristicResult_t> heuristicResults;
+        hipblaslt_ext::GemmType gemmType = hipblaslt_ext::GemmType::HIPBLASLT_GROUPED_GEMM;
+        hipblasStatus_t status = hipblaslt_ext::getAllAlgos(ctx.handle,
+                                                     gemmType,
+                                                     prob.op_a,
+                                                     prob.op_b,
+                                                     prob.type_a,
+                                                     prob.type_b,
+                                                     prob.type_c,
+                                                     prob.type_c,
+                                                     prob.type_compute,
+                                                     heuristicResults);
+        if(status != HIPBLAS_STATUS_SUCCESS) {
+            printf("Failed to get all algorithms for batched matrix multiplication\n");
+        }
+        std::vector<int> validIdx;
+        int              returnedAlgoCount = heuristicResults.size();
+
         std::vector<int64_t>                     Ms(prob.batch_count, prob.m);
         std::vector<int64_t>                     Ns(prob.batch_count, prob.n);
         std::vector<int64_t>                     Ks(prob.batch_count, prob.k);
@@ -258,25 +301,23 @@ private:
                 inputs,
                 *problem_type_);
 
-        const int request_solutions = 1;
-        hipblasStatus_t status{HIPBLAS_STATUS_SUCCESS};
-        std::vector<hipblasLtMatmulHeuristicResult_t> heuristicResults;
-        status = grouped_gemm_->algoGetHeuristic(request_solutions, *gemm_pref_, heuristicResults);
-        if(status != HIPBLAS_STATUS_SUCCESS) {
-            printf("Failed to get heuristic results for batched matrix multiplication\n");
-            return status;
-        }
-        if (heuristicResults.empty()) {
-            printf("No heuristic results found for batched matrix multiplication\n");
-            return HIPBLAS_STATUS_NOT_SUPPORTED;
+        //const int request_solutions = 1;
+
+
+        for(int i = 0; i < returnedAlgoCount; i++)
+        {
+            size_t workspace_size = 0;
+            if(grouped_gemm_->isAlgoSupported(heuristicResults[i].algo, workspace_size)
+                == HIPBLAS_STATUS_SUCCESS)
+            {
+                if(workspace_size <= max_workspace_size)
+                    validIdx.push_back(i);
+            }
         }
 
-        hipblasLtMatmulHeuristicResult_t heuristicResult = heuristicResults[0];
-        status = grouped_gemm_->initialize(heuristicResult.algo, workspace_left, false);
-        if(status != HIPBLAS_STATUS_SUCCESS) {
-            printf("Failed to initialize batched matrix multiplication with heuristic result\n");
-            return status;
-        }
+        printf("hipblaslt_batched_gemm: Found %d valid algorithms for the batched matrix multiplication problem\n", (int)validIdx.size());
+        heuristicResult_ = std::move(heuristicResults);
+        validIdx_ = std::move(validIdx);
         return HIPBLAS_STATUS_SUCCESS;
     }
 
@@ -285,6 +326,9 @@ private:
     std::unique_ptr<hipblaslt_ext::GemmPreference> gemm_pref_;
     std::unique_ptr<hipblaslt_ext::GemmProblemType> problem_type_;
     std::unique_ptr<hipblaslt_ext::GroupedGemm> grouped_gemm_;
+    std::vector<hipblasLtMatmulHeuristicResult_t> heuristicResult_;
+    std::vector<int> validIdx_;
+    void* workspace_{nullptr};
 };
 
 class hipblaslt_batched_gemm_singleton
@@ -474,6 +518,7 @@ hipblasStatus_t hipblasGemmBatchedEx(hipblasHandle_t handle,
         gemm_singleton.set_gem(device_id, prob.hash, prob_ctx_data.stream, new_gemm);
         gemm_ptr = new_gemm;
     }
+
     status = gemm_ptr->run_gemm(prob, A, B, C, prob_ctx_data.stream);
     if(status != HIPBLAS_STATUS_SUCCESS) {
         printf("hipblaslt_batched_gemm: Failed to run batched gemm for device %d: %d\n", device_id, status);

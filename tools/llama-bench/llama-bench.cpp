@@ -2029,6 +2029,8 @@ int main(int argc, char ** argv) {
         llama_free(ctx);
 
         ggml_threadpool_free_fn(threadpool);
+
+        break;
     }
 
     llama_model_free(lmodel);
