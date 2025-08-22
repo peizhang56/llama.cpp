@@ -20,6 +20,25 @@
 namespace ggml::vendors
 {
 
+static std::unordered_map<std::string, int> MAP = {
+    {"112|111|2|2|0|2|1024|512|128|1024|128|1024|32",137},
+    {"112|111|2|2|0|2|1536|512|128|1024|128|1536|32",228},
+    {"112|111|2|2|0|2|2048|512|128|1024|128|2048|32",193},
+    {"112|111|2|2|0|2|2560|512|128|1024|128|2560|32",128},
+    {"112|111|2|2|0|2|3072|512|128|1024|128|3072|32",228},
+    {"112|111|2|2|0|2|3584|512|128|1024|128|3584|32",142},
+    {"112|111|2|2|0|2|4096|512|128|1024|128|4096|32",140},
+    {"112|111|2|2|0|2|512|512|128|1024|128|512|32",385},
+    {"112|111|2|2|2|2|128|512|1024|4096|1024|128|32",828},
+    {"112|111|2|2|2|2|128|512|1536|4096|1536|128|32",828},
+    {"112|111|2|2|2|2|128|512|2048|4096|2048|128|32",828},
+    {"112|111|2|2|2|2|128|512|2560|4096|2560|128|32",828},
+    {"112|111|2|2|2|2|128|512|3072|4096|3072|128|32",828},
+    {"112|111|2|2|2|2|128|512|3584|4096|3584|128|32",1049},
+    {"112|111|2|2|2|2|128|512|4096|4096|4096|128|32",1049},
+    {"112|111|2|2|2|2|128|512|512|4096|512|128|32",1254}
+};
+
 static int get_hipblaslt_env_val(){
     static int hipblaslt_env_var = -1;
     if(hipblaslt_env_var >= 0){
@@ -210,16 +229,7 @@ public:
             printf("hipblaslt_batched_gemm: Failed to launch kernel k_hipblaslt_args: %s\n", cudaGetErrorString(cudaGetLastError()));
             return HIPBLAS_STATUS_INTERNAL_ERROR;
         }
-        //printf("Running: %s \n", prob.hash.c_str());
-        float minEventMs = FLT_MAX;
-        int bestIdx = -1;
-        for(int i=0; i< validIdx_.size(); i++) {
-            int idx = validIdx_[i];
-            hipblasStatus_t status = grouped_gemm_->initialize(heuristicResult_[idx].algo, workspace_);
-            if(status != HIPBLAS_STATUS_SUCCESS) {
-                printf("Failed to initialize %d: \n", idx);
-                return status;
-            }
+        /*
             float      eventMs;
             hipEvent_t start, stop;
             static_cast<void>(hipEventCreate(&start));
@@ -236,15 +246,12 @@ public:
             static_cast<void>(hipEventElapsedTime(&eventMs, start, stop));
             static_cast<void>(hipEventDestroy(start));
             static_cast<void>(hipEventDestroy(stop));
-            //printf("eventMS is: %f \n", eventMs);
-            if(eventMs < minEventMs) {
-                minEventMs = eventMs;
-                bestIdx = idx;
-            }
+        */
+        hipblasStatus_t status = grouped_gemm_->run(d_userArgs_, stream);
+        if(status != HIPBLAS_STATUS_SUCCESS) {
+            printf("Failed to run batched matrix multiplication with cublasGemmBatchedEx\n");
+            return status;
         }
-        printf("Best algorithm index is %d with time %f ms, hash: %s\n", bestIdx, minEventMs, prob.hash.c_str());
-
-
 
         return HIPBLAS_STATUS_SUCCESS;
     }
@@ -322,9 +329,23 @@ private:
             }
         }
 
+        int targetIdx = MAP[prob.hash];
+        if(targetIdx >= heuristicResults.size()) {
+            printf("hipblaslt_batched_gemm: No valid algorithm found for the batched matrix multiplication problem with hash %s\n", prob.hash.c_str());
+            return HIPBLAS_STATUS_NOT_SUPPORTED;
+        }
+
+        status = grouped_gemm_->initialize(heuristicResults[MAP[prob.hash]].algo, workspace_);
+        if(status != HIPBLAS_STATUS_SUCCESS) {
+            printf("Failed to initialize %d: \n", MAP[prob.hash]);
+            return status;
+        }
+
+        /**
         printf("hipblaslt_batched_gemm: Found %d valid algorithms for the batched matrix multiplication problem\n", (int)validIdx.size());
         heuristicResult_ = std::move(heuristicResults);
         validIdx_ = std::move(validIdx);
+         */
         return HIPBLAS_STATUS_SUCCESS;
     }
 
@@ -333,8 +354,8 @@ private:
     std::unique_ptr<hipblaslt_ext::GemmPreference> gemm_pref_;
     std::unique_ptr<hipblaslt_ext::GemmProblemType> problem_type_;
     std::unique_ptr<hipblaslt_ext::GroupedGemm> grouped_gemm_;
-    std::vector<hipblasLtMatmulHeuristicResult_t> heuristicResult_;
-    std::vector<int> validIdx_;
+    // std::vector<hipblasLtMatmulHeuristicResult_t> heuristicResult_;
+    // std::vector<int> validIdx_;
     void* workspace_{nullptr};
 };
 
