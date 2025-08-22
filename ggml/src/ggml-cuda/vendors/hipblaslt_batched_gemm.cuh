@@ -210,7 +210,9 @@ public:
             printf("hipblaslt_batched_gemm: Failed to launch kernel k_hipblaslt_args: %s\n", cudaGetErrorString(cudaGetLastError()));
             return HIPBLAS_STATUS_INTERNAL_ERROR;
         }
-        printf("Running: %s \n", prob.hash.c_str());
+        //printf("Running: %s \n", prob.hash.c_str());
+        float minEventMs = FLT_MAX;
+        int bestIdx = -1;
         for(int i=0; i< validIdx_.size(); i++) {
             int idx = validIdx_[i];
             hipblasStatus_t status = grouped_gemm_->initialize(heuristicResult_[idx].algo, workspace_);
@@ -234,8 +236,13 @@ public:
             static_cast<void>(hipEventElapsedTime(&eventMs, start, stop));
             static_cast<void>(hipEventDestroy(start));
             static_cast<void>(hipEventDestroy(stop));
-            printf("eventMS is: %f \n", eventMs);
+            //printf("eventMS is: %f \n", eventMs);
+            if(eventMs < minEventMs) {
+                minEventMs = eventMs;
+                bestIdx = idx;
+            }
         }
+        printf("Best algorithm index is %d with time %f ms, hash: %s\n", bestIdx, minEventMs, prob.hash.c_str());
 
 
 
