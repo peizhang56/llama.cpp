@@ -37,8 +37,8 @@ static std::unordered_map<std::string, int> MAP = {
     {"112|111|2|2|2|2|128|512|3584|4096|3584|128|32",1049},
     {"112|111|2|2|2|2|128|512|4096|4096|4096|128|32",1049},
     {"112|111|2|2|2|2|128|512|512|4096|512|128|32",1254},
-    {"112|111|2|2|0|2|64|64|128|1024|128|64|32", 2},
-    {"112|111|2|2|2|2|128|64|64|64|64|128|32", 1083},
+    {"112|111|2|2|0|2|64|64|128|1024|128|64|32", 389},
+    {"112|111|2|2|2|2|128|64|64|64|64|128|32", 1088},
     {"112|111|2|2|2|2|128|512|512|512|512|128|32", 1249},
 };
 
@@ -129,8 +129,10 @@ static __global__ void k_hipblaslt_args(hipblaslt_ext::UserArguments *d_userArgs
     d_userArgs[target_inx].b = (void*) (((const char **)b)[target_inx]);
     d_userArgs[target_inx].c = (void*) (((      char **)c)[target_inx]);
     d_userArgs[target_inx].d = (void*) (((      char **)c)[target_inx]);
-    d_userArgs[target_inx].alpha[0] = 1;
-    d_userArgs[target_inx].beta[0] = 0;
+    float* cur_alpha = reinterpret_cast<float*>(d_userArgs[target_inx].alpha);
+    float* cur_beta  = reinterpret_cast<float*>(d_userArgs[target_inx].beta);
+    *cur_alpha = 1.0f;
+    *cur_beta  = 0.0f;
 }
 
 struct hipblaslt_batched_gemm_ctx_data{
@@ -227,7 +229,6 @@ public:
                 prob.lda, prob.ldb, prob.ldc,
                 prob.stride_a, prob.stride_b, prob.stride_c,
                 prob.batch_count);
-
         if (cudaGetLastError() != cudaSuccess) {
             printf("hipblaslt_batched_gemm: Failed to launch kernel k_hipblaslt_args: %s\n", cudaGetErrorString(cudaGetLastError()));
             return HIPBLAS_STATUS_INTERNAL_ERROR;
