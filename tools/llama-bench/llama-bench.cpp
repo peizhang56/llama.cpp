@@ -21,6 +21,7 @@
 #include "common.h"
 #include "ggml.h"
 #include "llama.h"
+#include "tiktok_timer.hpp"
 
 #ifdef _WIN32
 #    define WIN32_LEAN_AND_MEAN
@@ -1771,12 +1772,17 @@ static bool test_gen(llama_context * ctx, int n_gen, int n_threads) {
     llama_token token = llama_vocab_get_add_bos(vocab) ? llama_vocab_bos(vocab) : std::rand() % n_vocab;
 
     for (int i = 0; i < n_gen; i++) {
+        TikTokTimer::getInstance().tik("kernelLaunch_streamSynchronize");
+        TikTokTimer::getInstance().tik("-kernelLaunch");
         int res = llama_decode(ctx, llama_batch_get_one(&token, 1));
         if (res != 0) {
             fprintf(stderr, "%s: failed to decode generation batch, res = %d\n", __func__, res);
             return false;
         }
+        TikTokTimer::getInstance().tok("-kernelLaunch");
+
         llama_synchronize(ctx);
+        TikTokTimer::getInstance().tok("kernelLaunch_streamSynchronize");
         token = std::rand() % n_vocab;
     }
     return true;
@@ -1868,6 +1874,9 @@ int main(int argc, char ** argv) {
     auto params_count = params_instances.size();
     for (const auto & inst : params_instances) {
         params_idx++;
+        if(params_idx != params_instances.size()){
+            continue;
+        }
         if (params.progress) {
             fprintf(stderr, "llama-bench: benchmark %d/%zu: starting\n", params_idx, params_count);
         }
@@ -1942,6 +1951,8 @@ int main(int argc, char ** argv) {
                 }
             }
         }
+
+        TikTokTimer::getInstance().start();
 
         for (int i = 0; i < params.reps; i++) {
             llama_memory_clear(llama_get_memory(ctx), false);
