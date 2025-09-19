@@ -1952,7 +1952,7 @@ int main(int argc, char ** argv) {
             }
         }
 
-        TikTokTimer::getInstance().start();
+        //TikTokTimer::getInstance().start();
 
         for (int i = 0; i < params.reps; i++) {
             llama_memory_clear(llama_get_memory(ctx), false);
@@ -1982,6 +1982,7 @@ int main(int argc, char ** argv) {
                     exit(1);
                 }
             }
+            TikTokTimer::getInstance().start();
             if (t.n_gen > 0) {
                 if (params.progress) {
                     fprintf(stderr, "llama-bench: benchmark %d/%zu: generation run %d/%d\n", params_idx, params_count,

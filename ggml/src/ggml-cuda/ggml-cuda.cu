@@ -53,6 +53,7 @@
 #include "ggml-cuda/pad_reflect_1d.cuh"
 #include "ggml.h"
 #include "tiktok_timer.hpp"
+//#include "ggml-cuda/gpu_timer.hpp"
 
 #include <algorithm>
 #include <array>
@@ -2901,6 +2902,12 @@ static void evaluate_and_capture_cuda_graph(ggml_backend_cuda_context * cuda_ctx
     if (use_cuda_graph && cuda_graph_update_required){
         TikTokTimer::getInstance().tik("--cudaGraphCaptureKernels");
     }
+    //static int xx = 0;
+    //printf("evaluate_and_capture_cuda_graph %d, use_cuda_graph=%d, cuda_graph_update_required=%d, graph_evaluated_or_captured=%d\n", xx++, use_cuda_graph, cuda_graph_update_required, graph_evaluated_or_captured);
+
+    if(TikTokTimer::getInstance().is_started() && !use_cuda_graph){
+        cuda_ctx->event_pool.start_event("cudaKernelLaunch", cuda_ctx->stream());
+    }
 
     while (!graph_evaluated_or_captured) {
         // Only perform the graph execution if CUDA graphs are not enabled, or we are capturing the graph.
@@ -3021,11 +3028,21 @@ static void evaluate_and_capture_cuda_graph(ggml_backend_cuda_context * cuda_ctx
         }
         // Launch graph
         TikTokTimer::getInstance().tik("--cudaGraphLaunch");
+        if(TikTokTimer::getInstance().is_started()){
+            cuda_ctx->event_pool.start_event("cudaGraphLaunch", cuda_ctx->stream());
+        }
         CUDA_CHECK(cudaGraphLaunch(cuda_ctx->cuda_graph->instance, cuda_ctx->stream()));
+        if(TikTokTimer::getInstance().is_started()){
+            cuda_ctx->event_pool.stop_event(cuda_ctx->stream());
+        }
         TikTokTimer::getInstance().tok("--cudaGraphLaunch");
 #else
         graph_evaluated_or_captured = true;
 #endif  // USE_CUDA_GRAPH
+    }
+
+    if(TikTokTimer::getInstance().is_started() && !use_cuda_graph){
+        cuda_ctx->event_pool.stop_event(cuda_ctx->stream());
     }
 }
 

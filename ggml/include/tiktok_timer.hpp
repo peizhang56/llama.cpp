@@ -25,6 +25,10 @@ public:
         started = true;
     }
 
+    bool is_started(){
+        return started;
+    }
+
     ~TikTokTimer(){
         print_all_accumulated_times();
     }

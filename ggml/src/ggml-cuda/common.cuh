@@ -888,6 +888,92 @@ struct ggml_cuda_graph {
 #endif
 };
 
+
+class cudaEventTracker{
+public:
+    cudaEventTracker() {
+        CUDA_CHECK(cudaEventCreate(&start_));
+        CUDA_CHECK(cudaEventCreate(&stop_));
+    }
+
+    ~cudaEventTracker() {
+        CUDA_CHECK(cudaEventDestroy(start_));
+        CUDA_CHECK(cudaEventDestroy(stop_));
+    }
+
+    cudaEvent_t& getStartEvent() {
+        return start_;
+    }
+
+    cudaEvent_t& getStopEvent() {
+        return stop_;
+    }
+
+    float getElapsedTime() {
+        CUDA_CHECK(cudaEventSynchronize(stop_));
+        float milliseconds = 0;
+        CUDA_CHECK(cudaEventElapsedTime(&milliseconds, start_, stop_));
+        return milliseconds;
+    }
+
+    void setLabel(const std::string& label) {
+        label_ = label;
+    }
+
+    const std::string& getLabel() const {
+        return label_;
+    }
+
+    void reset_lable(){
+        label_ = ""; 
+    }
+
+private:
+    cudaEvent_t start_;
+    cudaEvent_t stop_;
+    std::string label_;
+};
+
+class EventPool{
+public:
+    EventPool(int num){
+        events_ = std::vector<cudaEventTracker>(num);
+    }
+
+    ~EventPool(){
+        float total_time = 0.0f;
+        for(int i=0; i<index; ++i){
+            auto diff = events_[i].getElapsedTime();
+            printf("i: %d, %s: %f ms\n", i, events_[i].getLabel().c_str(), diff);
+            total_time += diff;
+        }
+        printf("Total time: %f ms %d calls, avg: %f\n", total_time, index, total_time / index);
+        events_.clear();
+    }
+
+    void start_event(const std::string& label, cudaStream_t stream){
+        if(index >= events_.size()){
+            printf("EventPool overflow\n");
+            return;
+        }
+        events_[index].setLabel(label);
+        CUDA_CHECK(cudaEventRecord(events_[index].getStartEvent(), stream));
+    }
+
+    void stop_event(cudaStream_t stream){
+        if(index >= events_.size()){
+            printf("EventPool overflow\n");
+            return;
+        }
+        CUDA_CHECK(cudaEventRecord(events_[index].getStopEvent(), stream));
+        index++;
+    }
+
+private:
+    int index = 0;
+    std::vector<cudaEventTracker> events_;
+};
+
 struct ggml_backend_cuda_context {
     int device;
     std::string name;
@@ -898,9 +984,12 @@ struct ggml_backend_cuda_context {
 
     std::unique_ptr<ggml_cuda_graph> cuda_graph;
 
+    EventPool event_pool;
+
     explicit ggml_backend_cuda_context(int device) :
         device(device),
-        name(GGML_CUDA_NAME + std::to_string(device)) {
+        name(GGML_CUDA_NAME + std::to_string(device)),
+        event_pool(1024){
     }
 
     ~ggml_backend_cuda_context();
